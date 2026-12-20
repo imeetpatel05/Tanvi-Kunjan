@@ -1586,15 +1586,28 @@
 
     // 4. Scratch-the-Gold Canvas + Confetti Burst
     const sCanvas = document.getElementById("scratch-canvas");
-    const sCtx = sCanvas.getContext("2d", { willReadFrequently: true });
+    const sCtx = sCanvas.getContext("2d");
     const scratchPill = document.getElementById("scratch-pill");
     let scratchRevealed = false;
     let isScratching = false;
-    let strokeCount = 0;
+    let lastPoint = null;
+
+    // Work in 290 x 376 units, but draw at the screen's real resolution so the foil stays sharp
+    const FOIL_W = 290, FOIL_H = 376;
+    const foilScale = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    sCanvas.width = Math.round(FOIL_W * foilScale);
+    sCanvas.height = Math.round(FOIL_H * foilScale);
+    sCtx.scale(foilScale, foilScale);
+
+    // Tiny copy of the foil, used to measure how much has been scratched off
+    const probe = document.createElement("canvas");
+    probe.width = 29;
+    probe.height = 38;
+    const probeCtx = probe.getContext("2d", { willReadFrequently: true });
 
     function paintGoldFoil() {
-      const w = sCanvas.width;
-      const h = sCanvas.height;
+      const w = FOIL_W;
+      const h = FOIL_H;
       const grad = sCtx.createLinearGradient(0, 0, w, h);
       grad.addColorStop(0, "#E7C58E");
       grad.addColorStop(0.28, "#C29254");
@@ -1668,36 +1681,64 @@
       launchConfetti();
     }
 
-    function scratchAt(clientX, clientY) {
-      if (scratchRevealed) return;
+    function toFoilPoint(e) {
       const rect = sCanvas.getBoundingClientRect();
-      const x = ((clientX - rect.left) / rect.width) * sCanvas.width;
-      const y = ((clientY - rect.top) / rect.height) * sCanvas.height;
-      sCtx.globalCompositeOperation = "destination-out";
-      sCtx.beginPath();
-      sCtx.arc(x, y, 28, 0, Math.PI * 2);
-      sCtx.fill();
+      return {
+        x: ((e.clientX - rect.left) / rect.width) * FOIL_W,
+        y: ((e.clientY - rect.top) / rect.height) * FOIL_H
+      };
+    }
 
-      strokeCount++;
-      if (strokeCount % 6 === 0) {
-        const data = sCtx.getImageData(0, 0, sCanvas.width, sCanvas.height).data;
-        let cleared = 0;
-        const step = 16;
-        for (let i = 3; i < data.length; i += 4 * step) {
-          if (data[i] < 60) cleared++;
-        }
-        const ratio = cleared / (data.length / (4 * step));
-        if (ratio >= 0.36) revealGoldCard();
-      }
+    // Join each finger position to the last one, so quick swipes leave a smooth line
+    function scratchTo(pt) {
+      const from = lastPoint || pt;
+      sCtx.globalCompositeOperation = "destination-out";
+      sCtx.strokeStyle = "#000"; // fully opaque, so one pass removes all the gold
+      sCtx.lineWidth = 58;
+      sCtx.lineCap = "round";
+      sCtx.lineJoin = "round";
+      sCtx.beginPath();
+      sCtx.moveTo(from.x, from.y);
+      sCtx.lineTo(pt.x + 0.01, pt.y);
+      sCtx.stroke();
+      lastPoint = pt;
+    }
+
+    let lastCheck = 0;
+    function checkScratched(force) {
+      const now = performance.now();
+      if (scratchRevealed || (!force && now - lastCheck < 120)) return;
+      lastCheck = now;
+      probeCtx.clearRect(0, 0, probe.width, probe.height);
+      probeCtx.drawImage(sCanvas, 0, 0, probe.width, probe.height);
+      const data = probeCtx.getImageData(0, 0, probe.width, probe.height).data;
+      let cleared = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i] < 128) cleared++;
+      if (cleared / (data.length / 4) >= 0.4) revealGoldCard();
+    }
+
+    function endScratch() {
+      if (!isScratching) return;
+      isScratching = false;
+      lastPoint = null;
+      checkScratched(true);
     }
 
     sCanvas.addEventListener("pointerdown", e => {
+      if (scratchRevealed || !e.isPrimary) return;
       isScratching = true;
-      sCanvas.setPointerCapture(e.pointerId);
-      scratchAt(e.clientX, e.clientY);
+      lastPoint = null;
+      try { sCanvas.setPointerCapture(e.pointerId); } catch (err) {}
+      scratchTo(toFoilPoint(e));
     });
-    sCanvas.addEventListener("pointermove", e => { if (isScratching) scratchAt(e.clientX, e.clientY); });
-    sCanvas.addEventListener("pointerup", () => { isScratching = false; });
+    sCanvas.addEventListener("pointermove", e => {
+      if (!isScratching || scratchRevealed || !e.isPrimary) return;
+      const steps = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+      (steps.length ? steps : [e]).forEach(s => scratchTo(toFoilPoint(s)));
+      checkScratched(false);
+    });
+    sCanvas.addEventListener("pointerup", endScratch);
+    sCanvas.addEventListener("pointercancel", endScratch);
     scratchPill.addEventListener("click", revealGoldCard);
 
     // 5. Live Countdown (20 Jan 2027, 7:30 PM IST)
